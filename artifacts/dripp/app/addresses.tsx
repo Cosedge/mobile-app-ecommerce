@@ -23,211 +23,130 @@ import { api } from "@/lib/api";
 
 type Address = {
   id: string;
-  label: string;
+  label?: string;
   addressLine1: string;
+  addressLine2?: string;
   city: string;
+  state?: string;
   pincode: string;
+  isDefault?: boolean;
 };
 
-type AddressForm = {
-  label: string;
-  addressLine1: string;
-  city: string;
-  pincode: string;
-};
-
+type AddressForm = Omit<Address, "id" | "isDefault">;
 const EMPTY_FORM: AddressForm = {
-  label: "Home",
+  label: "",
   addressLine1: "",
+  addressLine2: "",
   city: "",
+  state: "",
   pincode: "",
 };
 
-const LABELS = ["Home", "Work", "Other"];
-
-function AddressModal({
-  visible,
-  onClose,
-  editing,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  editing?: Address;
-}) {
+export default function AddressesScreen() {
+  const insets = useSafeAreaInsets();
   const qc = useQueryClient();
-  const [form, setForm] = useState<AddressForm>(
-    editing
-      ? { label: editing.label, addressLine1: editing.addressLine1, city: editing.city, pincode: editing.pincode }
-      : EMPTY_FORM
-  );
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
+  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
+
+  const [showModal, setShowModal] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<AddressForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
-  React.useEffect(() => {
-    if (editing) {
-      setForm({ label: editing.label, addressLine1: editing.addressLine1, city: editing.city, pincode: editing.pincode });
-    } else {
-      setForm(EMPTY_FORM);
-    }
-  }, [editing, visible]);
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ["addresses"],
+    queryFn: () => api.get<any>("/addresses"),
+  });
+
+  const addresses: Address[] = data
+    ? Array.isArray(data)
+      ? data
+      : data.addresses ?? []
+    : [];
+
+  const openAdd = () => {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setShowModal(true);
+  };
+
+  const openEdit = (a: Address) => {
+    setEditingId(a.id);
+    setForm({
+      label: a.label ?? "",
+      addressLine1: a.addressLine1,
+      addressLine2: a.addressLine2 ?? "",
+      city: a.city,
+      state: a.state ?? "",
+      pincode: a.pincode,
+    });
+    setShowModal(true);
+  };
 
   const handleSave = async () => {
     if (!form.addressLine1.trim() || !form.city.trim() || !form.pincode.trim()) {
-      Alert.alert("Missing Fields", "Please fill in all required fields");
+      Alert.alert("Required Fields", "Please fill in address, city, and pincode");
       return;
     }
     setSaving(true);
     try {
-      if (editing) {
-        await api.patch(`/addresses/${editing.id}`, form);
+      const payload = {
+        label: form.label || undefined,
+        addressLine1: form.addressLine1.trim(),
+        addressLine2: form.addressLine2?.trim() || undefined,
+        city: form.city.trim(),
+        state: form.state?.trim() || undefined,
+        pincode: form.pincode.trim(),
+      };
+      if (editingId) {
+        await api.patch(`/addresses/${editingId}`, payload);
       } else {
-        await api.post("/addresses", form);
+        await api.post("/addresses", payload);
       }
-      await qc.invalidateQueries({ queryKey: ["addresses"] });
+      qc.invalidateQueries({ queryKey: ["addresses"] });
+      refetch();
+      setShowModal(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      onClose();
     } catch (e: any) {
-      Alert.alert("Error", e.message || "Failed to save address");
+      Alert.alert("Error", e.message ?? "Could not save address");
     } finally {
       setSaving(false);
     }
   };
 
-  return (
-    <Modal visible={visible} animationType="slide" presentationStyle="formSheet" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: Colors.surface }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
-        <View style={modalStyles.header}>
-          <Text style={modalStyles.title}>{editing ? "Edit Address" : "New Address"}</Text>
-          <Pressable onPress={onClose}>
-            <Feather name="x" size={22} color={Colors.text} />
-          </Pressable>
-        </View>
-
-        <ScrollView contentContainerStyle={modalStyles.form}>
-          {/* Label */}
-          <View style={modalStyles.field}>
-            <Text style={modalStyles.fieldLabel}>Label</Text>
-            <View style={modalStyles.labelRow}>
-              {LABELS.map((l) => (
-                <Pressable
-                  key={l}
-                  style={[modalStyles.labelChip, form.label === l && modalStyles.labelChipActive]}
-                  onPress={() => setForm({ ...form, label: l })}
-                >
-                  <Text style={[modalStyles.labelChipText, form.label === l && modalStyles.labelChipTextActive]}>
-                    {l}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-
-          <View style={modalStyles.field}>
-            <Text style={modalStyles.fieldLabel}>Street Address *</Text>
-            <TextInput
-              style={modalStyles.input}
-              placeholder="e.g. Sector 104, House No. 5"
-              placeholderTextColor={Colors.textTertiary}
-              value={form.addressLine1}
-              onChangeText={(v) => setForm({ ...form, addressLine1: v })}
-              multiline
-            />
-          </View>
-
-          <View style={modalStyles.fieldRow}>
-            <View style={[modalStyles.field, { flex: 1 }]}>
-              <Text style={modalStyles.fieldLabel}>City *</Text>
-              <TextInput
-                style={modalStyles.input}
-                placeholder="Noida"
-                placeholderTextColor={Colors.textTertiary}
-                value={form.city}
-                onChangeText={(v) => setForm({ ...form, city: v })}
-              />
-            </View>
-            <View style={[modalStyles.field, { flex: 1 }]}>
-              <Text style={modalStyles.fieldLabel}>Pincode *</Text>
-              <TextInput
-                style={modalStyles.input}
-                placeholder="201301"
-                placeholderTextColor={Colors.textTertiary}
-                value={form.pincode}
-                onChangeText={(v) => setForm({ ...form, pincode: v.slice(0, 6) })}
-                keyboardType="number-pad"
-                maxLength={6}
-              />
-            </View>
-          </View>
-
-          <Pressable
-            style={({ pressed }) => [
-              modalStyles.saveBtn,
-              { opacity: pressed || saving ? 0.85 : 1 },
-            ]}
-            onPress={handleSave}
-            disabled={saving}
-          >
-            {saving ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Text style={modalStyles.saveBtnText}>Save Address</Text>
-            )}
-          </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </Modal>
-  );
-}
-
-export default function AddressesScreen() {
-  const insets = useSafeAreaInsets();
-  const qc = useQueryClient();
-  const [showModal, setShowModal] = useState(false);
-  const [editingAddress, setEditingAddress] = useState<Address | undefined>(undefined);
-
-  const { data, isLoading } = useQuery({
-    queryKey: ["addresses"],
-    queryFn: () => api.get<{ addresses: Address[] }>("/addresses"),
-  });
-
-  const addresses = data?.addresses || [];
-
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
-
-  const handleDelete = (addr: Address) => {
-    Alert.alert("Delete Address", `Remove "${addr.label}"?`, [
+  const handleDelete = (id: string) => {
+    Alert.alert("Delete Address", "Are you sure you want to remove this address?", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
         style: "destructive",
         onPress: async () => {
           try {
-            await api.delete(`/addresses/${addr.id}`);
-            await qc.invalidateQueries({ queryKey: ["addresses"] });
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            await api.delete(`/addresses/${id}`);
+            qc.invalidateQueries({ queryKey: ["addresses"] });
+            refetch();
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           } catch (e: any) {
-            Alert.alert("Error", e.message || "Failed to delete");
+            Alert.alert("Error", e.message ?? "Could not delete address");
           }
         },
       },
     ]);
   };
 
+  const updateField = (key: keyof AddressForm, value: string) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
   return (
-    <View style={[styles.container, { paddingTop: topPad }]}>
+    <View style={[styles.root, { paddingTop: topPad }]}>
+      {/* Header */}
       <View style={styles.header}>
-        <Pressable style={styles.backBtn} onPress={() => router.back()}>
+        <Pressable style={styles.back} onPress={() => router.back()}>
           <Feather name="arrow-left" size={22} color={Colors.text} />
         </Pressable>
-        <Text style={styles.title}>Addresses</Text>
-        <Pressable
-          style={styles.addBtn}
-          onPress={() => { setEditingAddress(undefined); setShowModal(true); }}
-        >
-          <Feather name="plus" size={22} color={Colors.primary} />
+        <Text style={styles.title}>Saved Addresses</Text>
+        <Pressable style={styles.addBtn} onPress={openAdd}>
+          <Feather name="plus" size={20} color="#fff" />
         </Pressable>
       </View>
 
@@ -235,47 +154,63 @@ export default function AddressesScreen() {
         <View style={styles.center}>
           <ActivityIndicator size="large" color={Colors.primary} />
         </View>
-      ) : addresses.length === 0 ? (
-        <View style={styles.center}>
-          <Feather name="map-pin" size={48} color={Colors.textTertiary} />
-          <Text style={styles.emptyTitle}>No saved addresses</Text>
-          <Text style={styles.emptySubtitle}>Add your delivery addresses</Text>
-          <Pressable
-            style={styles.addFirstBtn}
-            onPress={() => { setEditingAddress(undefined); setShowModal(true); }}
-          >
-            <Text style={styles.addFirstBtnText}>Add Address</Text>
-          </Pressable>
-        </View>
       ) : (
         <FlatList
           data={addresses}
           keyExtractor={(a) => a.id}
           contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 40 }]}
           showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <View style={styles.emptyIcon}>
+                <Feather name="map-pin" size={32} color={Colors.textTertiary} />
+              </View>
+              <Text style={styles.emptyTitle}>No addresses saved</Text>
+              <Text style={styles.emptySub}>Add a delivery address to get started</Text>
+              <Pressable style={styles.addFirstBtn} onPress={openAdd}>
+                <Feather name="plus" size={16} color="#fff" />
+                <Text style={styles.addFirstText}>Add Address</Text>
+              </Pressable>
+            </View>
+          }
           renderItem={({ item }) => (
-            <View style={styles.addressCard}>
-              <View style={styles.iconWrap}>
-                <Feather
-                  name={item.label === "Home" ? "home" : item.label === "Work" ? "briefcase" : "map-pin"}
-                  size={18}
-                  color={Colors.primary}
-                />
+            <View style={[styles.addrCard, item.isDefault && styles.addrCardDefault]}>
+              <View style={styles.addrLeft}>
+                <View style={styles.addrIconWrap}>
+                  <Feather name="home" size={16} color={Colors.primary} />
+                </View>
+                <View style={{ flex: 1, gap: 3 }}>
+                  {item.label ? (
+                    <View style={styles.labelRow}>
+                      <Text style={styles.addrLabel}>{item.label}</Text>
+                      {item.isDefault && (
+                        <View style={styles.defaultBadge}>
+                          <Text style={styles.defaultBadgeText}>Default</Text>
+                        </View>
+                      )}
+                    </View>
+                  ) : null}
+                  <Text style={styles.addrText}>{item.addressLine1}</Text>
+                  {item.addressLine2 ? <Text style={styles.addrText}>{item.addressLine2}</Text> : null}
+                  <Text style={styles.addrText}>
+                    {item.city}{item.state ? `, ${item.state}` : ""} — {item.pincode}
+                  </Text>
+                </View>
               </View>
-              <View style={styles.addressContent}>
-                <Text style={styles.addressLabel}>{item.label}</Text>
-                <Text style={styles.addressText}>{item.addressLine1}</Text>
-                <Text style={styles.addressText}>{item.city}, {item.pincode}</Text>
-              </View>
-              <View style={styles.addressActions}>
+              <View style={styles.addrActions}>
                 <Pressable
-                  style={styles.actionBtn}
-                  onPress={() => { setEditingAddress(item); setShowModal(true); }}
+                  style={styles.editBtn}
+                  onPress={() => openEdit(item)}
+                  hitSlop={8}
                 >
-                  <Feather name="edit-2" size={16} color={Colors.primary} />
+                  <Feather name="edit-2" size={15} color={Colors.primary} />
                 </Pressable>
-                <Pressable style={styles.actionBtn} onPress={() => handleDelete(item)}>
-                  <Feather name="trash-2" size={16} color={Colors.danger} />
+                <Pressable
+                  style={styles.deleteBtn}
+                  onPress={() => handleDelete(item.id)}
+                  hitSlop={8}
+                >
+                  <Feather name="trash-2" size={15} color={Colors.danger} />
                 </Pressable>
               </View>
             </View>
@@ -283,116 +218,244 @@ export default function AddressesScreen() {
         />
       )}
 
-      <AddressModal
+      {/* Add/Edit Modal */}
+      <Modal
         visible={showModal}
-        onClose={() => setShowModal(false)}
-        editing={editingAddress}
-      />
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View style={[styles.modal, { paddingBottom: Platform.OS === "web" ? 34 : insets.bottom + 20 }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingId ? "Edit Address" : "Add New Address"}
+              </Text>
+              <Pressable onPress={() => setShowModal(false)}>
+                <Feather name="x" size={22} color={Colors.text} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalForm}
+            >
+              {/* Label */}
+              <View style={styles.field}>
+                <Text style={styles.fieldLabel}>Label (optional)</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={form.label}
+                  onChangeText={(v) => updateField("label", v)}
+                  placeholder="Home, Work, etc."
+                  placeholderTextColor={Colors.textTertiary}
+                />
+              </View>
+
+              {/* Address Line 1 */}
+              <View style={styles.field}>
+                <Text style={styles.fieldLabel}>Address Line 1 *</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={form.addressLine1}
+                  onChangeText={(v) => updateField("addressLine1", v)}
+                  placeholder="Flat / House No., Street"
+                  placeholderTextColor={Colors.textTertiary}
+                />
+              </View>
+
+              {/* Address Line 2 */}
+              <View style={styles.field}>
+                <Text style={styles.fieldLabel}>Address Line 2</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={form.addressLine2}
+                  onChangeText={(v) => updateField("addressLine2", v)}
+                  placeholder="Area, Landmark (optional)"
+                  placeholderTextColor={Colors.textTertiary}
+                />
+              </View>
+
+              {/* City + State */}
+              <View style={styles.fieldRow}>
+                <View style={[styles.field, { flex: 1 }]}>
+                  <Text style={styles.fieldLabel}>City *</Text>
+                  <TextInput
+                    style={styles.fieldInput}
+                    value={form.city}
+                    onChangeText={(v) => updateField("city", v)}
+                    placeholder="Mumbai"
+                    placeholderTextColor={Colors.textTertiary}
+                  />
+                </View>
+                <View style={[styles.field, { flex: 1 }]}>
+                  <Text style={styles.fieldLabel}>State</Text>
+                  <TextInput
+                    style={styles.fieldInput}
+                    value={form.state}
+                    onChangeText={(v) => updateField("state", v)}
+                    placeholder="Maharashtra"
+                    placeholderTextColor={Colors.textTertiary}
+                  />
+                </View>
+              </View>
+
+              {/* Pincode */}
+              <View style={styles.field}>
+                <Text style={styles.fieldLabel}>Pincode *</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={form.pincode}
+                  onChangeText={(v) => updateField("pincode", v.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="400001"
+                  placeholderTextColor={Colors.textTertiary}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                />
+              </View>
+
+              {/* Save */}
+              <Pressable
+                style={({ pressed }) => [styles.saveBtn, { opacity: pressed || saving ? 0.85 : 1 }]}
+                onPress={handleSave}
+                disabled={saving}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text style={styles.saveBtnText}>
+                    {editingId ? "Update Address" : "Save Address"}
+                  </Text>
+                )}
+              </Pressable>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: Colors.background },
+  root: { flex: 1, backgroundColor: Colors.background },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingVertical: 12,
-    gap: 12,
-  },
-  backBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  title: { flex: 1, fontSize: 22, fontFamily: "Inter_700Bold", color: Colors.text },
-  addBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  center: {
-    flex: 1, alignItems: "center", justifyContent: "center", gap: 10, paddingHorizontal: 32,
-  },
-  emptyTitle: { fontSize: 20, fontFamily: "Inter_600SemiBold", color: Colors.text, marginTop: 8 },
-  emptySubtitle: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary, textAlign: "center" },
-  addFirstBtn: {
-    marginTop: 12,
-    backgroundColor: Colors.primary,
-    paddingHorizontal: 32,
-    paddingVertical: 14,
-    borderRadius: 12,
-  },
-  addFirstBtnText: { color: "#fff", fontSize: 15, fontFamily: "Inter_600SemiBold" },
-  list: { paddingHorizontal: 20, paddingTop: 8, gap: 12 },
-  addressCard: {
+    gap: 10,
     backgroundColor: Colors.surface,
-    borderRadius: 16,
-    padding: 16,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 12,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  iconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: Colors.primary + "12",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  addressContent: { flex: 1, gap: 2 },
-  addressLabel: { fontSize: 15, fontFamily: "Inter_600SemiBold", color: Colors.text },
-  addressText: { fontSize: 13, fontFamily: "Inter_400Regular", color: Colors.textSecondary, lineHeight: 20 },
-  addressActions: { flexDirection: "row", gap: 4 },
-  actionBtn: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-});
-
-const modalStyles = StyleSheet.create({
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
   },
-  title: { fontSize: 20, fontFamily: "Inter_700Bold", color: Colors.text },
-  form: { padding: 20, gap: 20 },
-  field: { gap: 8 },
-  fieldRow: { flexDirection: "row", gap: 12 },
-  fieldLabel: {
-    fontSize: 13,
-    fontFamily: "Inter_600SemiBold",
-    color: Colors.textSecondary,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
+  back: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  title: { flex: 1, fontSize: 20, fontFamily: "Inter_700Bold", color: Colors.text },
+  addBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: Colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  input: {
+  list: { paddingHorizontal: 16, paddingTop: 16, gap: 12 },
+  addrCard: {
+    flexDirection: "row",
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 12,
+  },
+  addrCardDefault: { borderColor: Colors.primary, backgroundColor: Colors.primary + "04" },
+  addrLeft: { flex: 1, flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  addrIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: Colors.background,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  labelRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  addrLabel: { fontSize: 14, fontFamily: "Inter_700Bold", color: Colors.text },
+  defaultBadge: {
+    backgroundColor: Colors.success + "18",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  defaultBadgeText: { fontSize: 10, fontFamily: "Inter_600SemiBold", color: Colors.success },
+  addrText: { fontSize: 13, fontFamily: "Inter_400Regular", color: Colors.textSecondary, lineHeight: 19 },
+  addrActions: { gap: 8, alignItems: "center", justifyContent: "flex-start" },
+  editBtn: {
+    width: 34, height: 34, borderRadius: 8,
+    backgroundColor: Colors.primary + "10",
+    alignItems: "center", justifyContent: "center",
+  },
+  deleteBtn: {
+    width: 34, height: 34, borderRadius: 8,
+    backgroundColor: Colors.danger + "10",
+    alignItems: "center", justifyContent: "center",
+  },
+  empty: { alignItems: "center", justifyContent: "center", paddingTop: 80, gap: 10, paddingHorizontal: 40 },
+  emptyIcon: {
+    width: 72, height: 72, borderRadius: 36,
+    backgroundColor: Colors.surfaceSecondary,
+    alignItems: "center", justifyContent: "center", marginBottom: 8,
+  },
+  emptyTitle: { fontSize: 18, fontFamily: "Inter_600SemiBold", color: Colors.text },
+  emptySub: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary, textAlign: "center" },
+  addFirstBtn: {
+    marginTop: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  addFirstText: { color: "#fff", fontSize: 14, fontFamily: "Inter_600SemiBold" },
+  modal: { flex: 1, backgroundColor: Colors.background },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+    backgroundColor: Colors.surface,
+  },
+  modalTitle: { fontSize: 18, fontFamily: "Inter_700Bold", color: Colors.text },
+  modalForm: { padding: 20, gap: 14 },
+  field: { gap: 6 },
+  fieldRow: { flexDirection: "row", gap: 12 },
+  fieldLabel: { fontSize: 13, fontFamily: "Inter_600SemiBold", color: Colors.text },
+  fieldInput: {
+    backgroundColor: Colors.surface,
+    borderRadius: 12,
     borderWidth: 1.5,
     borderColor: Colors.border,
-    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
     fontFamily: "Inter_400Regular",
     color: Colors.text,
-    backgroundColor: Colors.surfaceSecondary,
   },
-  labelRow: { flexDirection: "row", gap: 8 },
-  labelChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    borderColor: Colors.border,
-  },
-  labelChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primary + "10" },
-  labelChipText: { fontSize: 14, fontFamily: "Inter_500Medium", color: Colors.text },
-  labelChipTextActive: { color: Colors.primary, fontFamily: "Inter_600SemiBold" },
   saveBtn: {
+    marginTop: 8,
     backgroundColor: Colors.primary,
     paddingVertical: 16,
     borderRadius: 14,
     alignItems: "center",
-    marginTop: 8,
   },
   saveBtnText: { color: "#fff", fontSize: 16, fontFamily: "Inter_600SemiBold" },
 });

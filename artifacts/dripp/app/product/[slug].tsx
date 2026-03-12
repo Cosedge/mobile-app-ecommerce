@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Alert,
   Dimensions,
+  FlatList,
   Image,
   Platform,
   Pressable,
@@ -10,17 +11,16 @@ import {
   Text,
   View,
   ActivityIndicator,
-  FlatList,
 } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
-import { SymbolView } from "expo-symbols";
 import * as Haptics from "expo-haptics";
 import Colors from "@/constants/colors";
 import { api } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
+import { Skeleton } from "@/components/Skeleton";
 
 const { width } = Dimensions.get("window");
 
@@ -30,6 +30,7 @@ type Variant = {
   color?: string;
   price: number;
   stock?: number;
+  images?: string[];
 };
 
 type Product = {
@@ -40,59 +41,82 @@ type Product = {
   images?: string[];
   category?: { name: string };
   variants?: Variant[];
+  attributes?: { name: string; value: string }[];
   availableSizes?: string[];
   availableColors?: string[];
 };
+
+type ApiResponse = { product: Product } | Product;
+
+function parseProduct(data: ApiResponse): Product | null {
+  if (!data) return null;
+  if ("product" in data) return data.product;
+  return data as Product;
+}
 
 export default function ProductDetailScreen() {
   const { slug } = useLocalSearchParams<{ slug: string }>();
   const insets = useSafeAreaInsets();
   const { addToCart } = useCart();
-  const [selectedVariant, setSelectedVariant] = useState<Variant | null>(null);
+
   const [selectedSize, setSelectedSize] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [activeImage, setActiveImage] = useState(0);
-
-  const { data, isLoading } = useQuery({
-    queryKey: ["product", slug],
-    queryFn: () => api.get<{ product: Product }>(`/products/${slug}`),
-  });
-
-  const product = data?.product;
-  const images = product?.images || [];
-  const variants = product?.variants || [];
-  const sizes = product?.availableSizes || [...new Set(variants.map((v) => v.size).filter(Boolean))];
-  const colors = product?.availableColors || [...new Set(variants.map((v) => v.color).filter(Boolean))];
+  const [activeImg, setActiveImg] = useState(0);
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
-  const matchingVariant = variants.find(
-    (v) =>
-      (!selectedSize || v.size === selectedSize) &&
-      (!selectedColor || v.color === selectedColor)
-  );
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["product", slug],
+    queryFn: () => api.get<ApiResponse>(`/products/${slug}`),
+    enabled: !!slug,
+  });
 
-  const displayPrice = matchingVariant?.price ?? variants[0]?.price ?? 0;
+  const product = data ? parseProduct(data) : null;
+  const images = [
+    ...(product?.images ?? []),
+    ...((product?.variants ?? []).flatMap((v) => v.images ?? [])),
+  ].filter(Boolean);
+  const variants = product?.variants ?? [];
+
+  const sizes: string[] = (product?.availableSizes as string[]) ??
+    [...new Set(variants.map((v) => v.size).filter(Boolean))] as string[];
+  const colors: string[] = (product?.availableColors as string[]) ??
+    [...new Set(variants.map((v) => v.color).filter(Boolean))] as string[];
+
+  const matchingVariant =
+    variants.find(
+      (v) =>
+        (!selectedSize || v.size === selectedSize) &&
+        (!selectedColor || v.color === selectedColor)
+    ) ??
+    variants.find((v) => (!selectedSize || v.size === selectedSize)) ??
+    variants[0];
+
+  const displayPrice = matchingVariant?.price ?? 0;
 
   const handleAddToCart = async () => {
-    if (!product) return;
-    const variantId = matchingVariant?.id ?? variants[0]?.id;
+    const variantId = matchingVariant?.id;
     if (!variantId) {
-      Alert.alert("Select Options", "Please select your size and color");
+      Alert.alert("Select Options", "Please select size/color first");
       return;
     }
     setAdding(true);
     try {
       await addToCart(variantId);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert("Added!", `${product.name} added to your bag`, [
-        { text: "Continue Shopping", style: "cancel" },
+      Alert.alert("Added to Bag!", product?.name ?? "Item added", [
+        { text: "Keep Shopping", style: "cancel" },
         { text: "View Bag", onPress: () => router.push("/cart") },
       ]);
     } catch (e: any) {
-      Alert.alert("Error", e.message || "Could not add to cart");
+      const msg = e.message ?? "Could not add to bag";
+      if (msg.toLowerCase().includes("5") || msg.toLowerCase().includes("max")) {
+        Alert.alert("Bag Full", "Maximum 5 items allowed per order");
+      } else {
+        Alert.alert("Error", msg);
+      }
     } finally {
       setAdding(false);
     }
@@ -100,25 +124,32 @@ export default function ProductDetailScreen() {
 
   if (isLoading) {
     return (
-      <View style={[styles.loadingContainer, { paddingTop: topPad }]}>
+      <View style={[styles.root, { paddingTop: topPad }]}>
         <Pressable style={styles.backBtn} onPress={() => router.back()}>
           <Feather name="arrow-left" size={22} color={Colors.text} />
         </Pressable>
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator size="large" color={Colors.primary} />
+        <View style={{ padding: 20, gap: 12 }}>
+          <Skeleton height={320} borderRadius={16} />
+          <Skeleton height={16} width="40%" />
+          <Skeleton height={22} />
+          <Skeleton height={22} width="30%" />
         </View>
       </View>
     );
   }
 
-  if (!product) {
+  if (isError || !product) {
     return (
-      <View style={[styles.loadingContainer, { paddingTop: topPad }]}>
+      <View style={[styles.root, { paddingTop: topPad }]}>
         <Pressable style={styles.backBtn} onPress={() => router.back()}>
           <Feather name="arrow-left" size={22} color={Colors.text} />
         </Pressable>
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <Text style={styles.notFound}>Product not found</Text>
+        <View style={styles.center}>
+          <Feather name="alert-circle" size={40} color={Colors.textTertiary} />
+          <Text style={styles.errorText}>Product not found</Text>
+          <Pressable style={styles.retryBtn} onPress={() => router.back()}>
+            <Text style={styles.retryBtnText}>Go Back</Text>
+          </Pressable>
         </View>
       </View>
     );
@@ -126,109 +157,108 @@ export default function ProductDetailScreen() {
 
   return (
     <View style={styles.root}>
-      <ScrollView
-        style={{ flex: 1 }}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: bottomPad + 100 }}
-      >
-        {/* Image Carousel */}
-        <View style={styles.imageContainer}>
+      <ScrollView bounces={false} showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: bottomPad + 100 }}>
+        {/* Image carousel */}
+        <View style={{ backgroundColor: Colors.surfaceSecondary }}>
           {images.length > 0 ? (
             <FlatList
               data={images}
-              keyExtractor={(_, i) => i.toString()}
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
+              keyExtractor={(_, i) => String(i)}
               onMomentumScrollEnd={(e) =>
-                setActiveImage(Math.round(e.nativeEvent.contentOffset.x / width))
+                setActiveImg(Math.round(e.nativeEvent.contentOffset.x / width))
               }
               renderItem={({ item }) => (
-                <Image
-                  source={{ uri: item }}
-                  style={{ width, height: width * 1.15 }}
-                  resizeMode="cover"
-                />
+                <Image source={{ uri: item }} style={{ width, height: width * 1.1 }} resizeMode="cover" />
               )}
             />
           ) : (
-            <View style={styles.imagePlaceholder}>
+            <View style={{ width, height: width * 1.1, alignItems: "center", justifyContent: "center" }}>
               <Feather name="image" size={64} color={Colors.textTertiary} />
             </View>
           )}
-
-          {/* Back button overlay */}
+          {/* Back */}
           <Pressable
-            style={[styles.overlayBackBtn, { top: topPad + 8 }]}
+            style={[styles.overlayBtn, { top: topPad + 10, left: 16 }]}
             onPress={() => router.back()}
           >
             <Feather name="arrow-left" size={20} color="#000" />
           </Pressable>
-
-          {/* Cart button overlay */}
+          {/* Cart */}
           <Pressable
-            style={[styles.overlayCartBtn, { top: topPad + 8 }]}
+            style={[styles.overlayBtn, { top: topPad + 10, right: 16 }]}
             onPress={() => router.push("/cart")}
           >
             <Feather name="shopping-bag" size={20} color="#000" />
           </Pressable>
-
-          {/* Image dots */}
+          {/* Dots */}
           {images.length > 1 && (
-            <View style={styles.dots}>
+            <View style={styles.dotsRow}>
               {images.map((_, i) => (
-                <View
-                  key={i}
-                  style={[styles.dot, i === activeImage && styles.dotActive]}
-                />
+                <View key={i} style={[styles.dot, i === activeImg && styles.dotActive]} />
               ))}
             </View>
           )}
         </View>
 
-        {/* Product Info */}
-        <View style={styles.info}>
-          <View style={styles.headerRow}>
+        {/* Product info sheet */}
+        <View style={styles.sheet}>
+          <View style={styles.sheetPill} />
+
+          <View style={styles.namePriceRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.categoryLabel}>
-                {product.category?.name || "Fashion"}
-              </Text>
+              {product.category?.name && (
+                <Text style={styles.catLabel}>{product.category.name}</Text>
+              )}
               <Text style={styles.productName}>{product.name}</Text>
             </View>
-            <Text style={styles.price}>₹{displayPrice.toLocaleString()}</Text>
+            <Text style={styles.price}>
+              ₹{displayPrice.toLocaleString("en-IN")}
+            </Text>
           </View>
 
-          {/* DRIPP badge */}
-          <View style={styles.drippBadge}>
-            <Feather name="clock" size={14} color={Colors.success} />
-            <Text style={styles.drippBadgeText}>Try for 60 mins • Return what you don't love</Text>
+          {/* DRIPP promise */}
+          <View style={styles.promiseRow}>
+            <View style={styles.promiseItem}>
+              <Feather name="clock" size={15} color={Colors.success} />
+              <Text style={styles.promiseText}>60-min try</Text>
+            </View>
+            <View style={styles.promiseDivider} />
+            <View style={styles.promiseItem}>
+              <Feather name="truck" size={15} color={Colors.primary} />
+              <Text style={styles.promiseText}>30-min delivery</Text>
+            </View>
+            <View style={styles.promiseDivider} />
+            <View style={styles.promiseItem}>
+              <Feather name="refresh-cw" size={15} color={Colors.primary} />
+              <Text style={styles.promiseText}>Free returns</Text>
+            </View>
           </View>
-
-          {product.description && (
-            <Text style={styles.description}>{product.description}</Text>
-          )}
 
           {/* Sizes */}
           {sizes.length > 0 && (
             <View style={styles.optionSection}>
-              <Text style={styles.optionTitle}>Size</Text>
+              <View style={styles.optionHeader}>
+                <Text style={styles.optionTitle}>Size</Text>
+                {selectedSize && (
+                  <Text style={styles.optionSelected}>{selectedSize}</Text>
+                )}
+              </View>
               <View style={styles.optionRow}>
-                {(sizes as string[]).map((size) => (
+                {sizes.map((s) => (
                   <Pressable
-                    key={size}
-                    style={[
-                      styles.optionChip,
-                      selectedSize === size && styles.optionChipActive,
-                    ]}
-                    onPress={() => setSelectedSize(size)}
+                    key={s}
+                    style={[styles.sizeChip, selectedSize === s && styles.sizeChipActive]}
+                    onPress={() => {
+                      setSelectedSize(s);
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    }}
                   >
-                    <Text
-                      style={[
-                        styles.optionChipText,
-                        selectedSize === size && styles.optionChipTextActive,
-                      ]}
-                    >
-                      {size}
+                    <Text style={[styles.sizeText, selectedSize === s && styles.sizeTextActive]}>
+                      {s}
                     </Text>
                   </Pressable>
                 ))}
@@ -239,42 +269,49 @@ export default function ProductDetailScreen() {
           {/* Colors */}
           {colors.length > 0 && (
             <View style={styles.optionSection}>
-              <Text style={styles.optionTitle}>Color</Text>
+              <View style={styles.optionHeader}>
+                <Text style={styles.optionTitle}>Color</Text>
+                {selectedColor && (
+                  <Text style={styles.optionSelected}>{selectedColor}</Text>
+                )}
+              </View>
               <View style={styles.optionRow}>
-                {(colors as string[]).map((color) => (
+                {colors.map((c) => (
                   <Pressable
-                    key={color}
-                    style={[
-                      styles.optionChip,
-                      selectedColor === color && styles.optionChipActive,
-                    ]}
-                    onPress={() => setSelectedColor(color)}
+                    key={c}
+                    style={[styles.colorChip, selectedColor === c && styles.colorChipActive]}
+                    onPress={() => {
+                      setSelectedColor(c);
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    }}
                   >
-                    <Text
-                      style={[
-                        styles.optionChipText,
-                        selectedColor === color && styles.optionChipTextActive,
-                      ]}
-                    >
-                      {color}
+                    <Text style={[styles.colorText, selectedColor === c && styles.colorTextActive]}>
+                      {c}
                     </Text>
                   </Pressable>
                 ))}
               </View>
             </View>
           )}
+
+          {/* Description */}
+          {product.description && (
+            <View style={styles.descSection}>
+              <Text style={styles.descTitle}>About this piece</Text>
+              <Text style={styles.descText}>{product.description}</Text>
+            </View>
+          )}
         </View>
       </ScrollView>
 
-      {/* Add to Bag */}
-      <View
-        style={[styles.addToCartBar, { paddingBottom: bottomPad + 12 }]}
-      >
+      {/* Add to bag */}
+      <View style={[styles.addBar, { paddingBottom: bottomPad + 12 }]}>
+        <View style={styles.priceInBar}>
+          <Text style={styles.barLabel}>Total</Text>
+          <Text style={styles.barPrice}>₹{displayPrice.toLocaleString("en-IN")}</Text>
+        </View>
         <Pressable
-          style={({ pressed }) => [
-            styles.addToCartBtn,
-            { opacity: pressed || adding ? 0.85 : 1 },
-          ]}
+          style={({ pressed }) => [styles.addBtn, { opacity: pressed || adding ? 0.85 : 1 }]}
           onPress={handleAddToCart}
           disabled={adding}
         >
@@ -282,8 +319,8 @@ export default function ProductDetailScreen() {
             <ActivityIndicator size="small" color="#fff" />
           ) : (
             <>
-              <Feather name="shopping-bag" size={18} color="#fff" />
-              <Text style={styles.addToCartText}>Add to Bag</Text>
+              <Feather name="plus" size={18} color="#fff" />
+              <Text style={styles.addBtnText}>Add to Bag</Text>
             </>
           )}
         </Pressable>
@@ -293,82 +330,51 @@ export default function ProductDetailScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: Colors.background },
-  loadingContainer: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  backBtn: {
-    padding: 20,
-  },
-  notFound: {
-    fontSize: 18,
-    fontFamily: "Inter_500Medium",
-    color: Colors.textSecondary,
-  },
-  imageContainer: {
-    position: "relative",
-    backgroundColor: Colors.surfaceSecondary,
-  },
-  imagePlaceholder: {
-    width,
-    height: width * 1.15,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  overlayBackBtn: {
+  root: { flex: 1, backgroundColor: Colors.surface },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 40 },
+  backBtn: { padding: 20 },
+  overlayBtn: {
     position: "absolute",
-    left: 16,
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "rgba(255,255,255,0.9)",
+    backgroundColor: "rgba(255,255,255,0.92)",
     alignItems: "center",
     justifyContent: "center",
   },
-  overlayCartBtn: {
-    position: "absolute",
-    right: 16,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "rgba(255,255,255,0.9)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dots: {
+  dotsRow: {
     position: "absolute",
     bottom: 12,
     width: "100%",
     flexDirection: "row",
     justifyContent: "center",
-    gap: 6,
+    gap: 5,
   },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: "rgba(0,0,0,0.2)",
-  },
-  dotActive: {
-    backgroundColor: Colors.primary,
-    width: 18,
-  },
-  info: {
-    padding: 20,
-    gap: 16,
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "rgba(0,0,0,0.2)" },
+  dotActive: { width: 18, backgroundColor: Colors.primary },
+  sheet: {
     backgroundColor: Colors.surface,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     marginTop: -20,
+    padding: 20,
+    gap: 18,
   },
-  headerRow: {
+  sheetPill: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.border,
+    alignSelf: "center",
+    marginBottom: 4,
+  },
+  namePriceRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "flex-start",
-    gap: 8,
+    justifyContent: "space-between",
+    gap: 12,
   },
-  categoryLabel: {
+  catLabel: {
     fontSize: 11,
     fontFamily: "Inter_600SemiBold",
     color: Colors.textSecondary,
@@ -382,83 +388,85 @@ const styles = StyleSheet.create({
     color: Colors.text,
     lineHeight: 30,
   },
-  price: {
-    fontSize: 22,
-    fontFamily: "Inter_700Bold",
-    color: Colors.primary,
-  },
-  drippBadge: {
+  price: { fontSize: 22, fontFamily: "Inter_700Bold", color: Colors.primary },
+  promiseRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: Colors.success + "18",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
+    justifyContent: "space-around",
+    backgroundColor: Colors.background,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
   },
-  drippBadgeText: {
-    fontSize: 13,
-    fontFamily: "Inter_500Medium",
-    color: Colors.success,
-  },
-  description: {
-    fontSize: 15,
-    fontFamily: "Inter_400Regular",
-    color: Colors.textSecondary,
-    lineHeight: 24,
-  },
-  optionSection: {
-    gap: 10,
-  },
-  optionTitle: {
-    fontSize: 14,
-    fontFamily: "Inter_600SemiBold",
-    color: Colors.text,
-  },
-  optionRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  optionChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+  promiseItem: { alignItems: "center", gap: 5, flex: 1 },
+  promiseDivider: { width: 1, height: 28, backgroundColor: Colors.border },
+  promiseText: { fontSize: 11, fontFamily: "Inter_500Medium", color: Colors.text },
+  optionSection: { gap: 12 },
+  optionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  optionTitle: { fontSize: 15, fontFamily: "Inter_700Bold", color: Colors.text },
+  optionSelected: { fontSize: 14, fontFamily: "Inter_600SemiBold", color: Colors.primary },
+  optionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  sizeChip: {
+    minWidth: 48,
+    height: 44,
     borderRadius: 10,
     borderWidth: 1.5,
     borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 12,
     backgroundColor: Colors.surface,
   },
-  optionChipActive: {
-    borderColor: Colors.primary,
+  sizeChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primary },
+  sizeText: { fontSize: 14, fontFamily: "Inter_600SemiBold", color: Colors.text },
+  sizeTextActive: { color: "#fff" },
+  colorChip: {
+    paddingHorizontal: 16,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.surface,
+  },
+  colorChipActive: { borderColor: Colors.primary, backgroundColor: Colors.primary + "12" },
+  colorText: { fontSize: 13, fontFamily: "Inter_500Medium", color: Colors.text },
+  colorTextActive: { color: Colors.primary, fontFamily: "Inter_600SemiBold" },
+  descSection: { gap: 8 },
+  descTitle: { fontSize: 15, fontFamily: "Inter_700Bold", color: Colors.text },
+  descText: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary, lineHeight: 22 },
+  errorText: { fontSize: 18, fontFamily: "Inter_500Medium", color: Colors.textSecondary },
+  retryBtn: {
+    marginTop: 8,
     backgroundColor: Colors.primary,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 10,
   },
-  optionChipText: {
-    fontSize: 14,
-    fontFamily: "Inter_500Medium",
-    color: Colors.text,
-  },
-  optionChipTextActive: {
-    color: "#fff",
-  },
-  addToCartBar: {
+  retryBtnText: { color: "#fff", fontSize: 14, fontFamily: "Inter_600SemiBold" },
+  addBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 14,
     backgroundColor: Colors.surface,
     borderTopWidth: 1,
     borderTopColor: Colors.border,
   },
-  addToCartBtn: {
+  priceInBar: { flex: 0.4 },
+  barLabel: { fontSize: 12, fontFamily: "Inter_500Medium", color: Colors.textSecondary },
+  barPrice: { fontSize: 20, fontFamily: "Inter_700Bold", color: Colors.primary },
+  addBtn: {
+    flex: 0.6,
     backgroundColor: Colors.primary,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 10,
-    paddingVertical: 16,
+    gap: 8,
+    paddingVertical: 15,
     borderRadius: 14,
   },
-  addToCartText: {
-    color: "#fff",
-    fontSize: 16,
-    fontFamily: "Inter_600SemiBold",
-  },
+  addBtnText: { color: "#fff", fontSize: 16, fontFamily: "Inter_600SemiBold" },
 });

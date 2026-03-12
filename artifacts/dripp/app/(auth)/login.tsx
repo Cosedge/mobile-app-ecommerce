@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -18,15 +18,20 @@ import Colors from "@/constants/colors";
 import { useAuth } from "@/context/AuthContext";
 
 export default function LoginScreen() {
-  const insets = useSafeAreaInsets();
   const { sendOtp } = useAuth();
+  const insets = useSafeAreaInsets();
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
+  const inputRef = useRef<TextInput>(null);
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
+  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
-  const handleSendOtp = async () => {
+  const isValid = phone.replace(/\s/g, "").length >= 10;
+
+  const handleSend = async () => {
     const cleaned = phone.replace(/\D/g, "");
-    if (cleaned.length !== 10) {
-      Alert.alert("Invalid Number", "Please enter a 10-digit mobile number");
+    if (cleaned.length < 10) {
+      Alert.alert("Invalid Number", "Please enter a valid 10-digit mobile number");
       return;
     }
     setLoading(true);
@@ -35,160 +40,202 @@ export default function LoginScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       router.push({ pathname: "/(auth)/verify", params: { phone: cleaned } });
     } catch (e: any) {
-      Alert.alert("Error", e.message || "Failed to send OTP");
+      Alert.alert("Error", e.message ?? "Could not send OTP. Please try again.");
     } finally {
       setLoading(false);
     }
   };
 
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
-
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: Colors.surface }}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      style={[styles.root, { paddingTop: topPad }]}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <View style={[styles.container, { paddingTop: topPad, paddingBottom: bottomPad }]}>
-        {/* Close button */}
-        <Pressable style={styles.closeBtn} onPress={() => router.dismissAll()}>
-          <Feather name="x" size={22} color={Colors.text} />
-        </Pressable>
+      {/* Back */}
+      <Pressable style={styles.back} onPress={() => router.back()}>
+        <Feather name="arrow-left" size={22} color={Colors.text} />
+      </Pressable>
 
-        <View style={styles.content}>
+      <View style={styles.content}>
+        {/* Brand */}
+        <View style={styles.brandWrap}>
           <Text style={styles.logo}>DRIPP</Text>
-          <Text style={styles.heading}>Welcome back</Text>
-          <Text style={styles.subheading}>
-            Enter your phone number to get a one-time password
+          <Text style={styles.tagline}>Try before you buy</Text>
+        </View>
+
+        {/* Form */}
+        <View style={styles.formCard}>
+          <Text style={styles.formTitle}>Enter your mobile</Text>
+          <Text style={styles.formSub}>
+            We'll send a one-time code to verify your number.
           </Text>
 
-          <View style={styles.inputGroup}>
-            <View style={styles.phoneRow}>
-              <View style={styles.countryCode}>
-                <Text style={styles.countryCodeText}>🇮🇳 +91</Text>
-              </View>
-              <TextInput
-                style={styles.phoneInput}
-                placeholder="Mobile number"
-                placeholderTextColor={Colors.textTertiary}
-                keyboardType="phone-pad"
-                value={phone}
-                onChangeText={(t) => setPhone(t.replace(/\D/g, "").slice(0, 10))}
-                maxLength={10}
-                autoFocus
-              />
+          <View style={styles.phoneRow}>
+            <View style={styles.countryCode}>
+              <Text style={styles.flag}>🇮🇳</Text>
+              <Text style={styles.countryNum}>+91</Text>
             </View>
+            <TextInput
+              ref={inputRef}
+              style={styles.phoneInput}
+              value={phone}
+              onChangeText={(v) => setPhone(v.replace(/\D/g, "").slice(0, 10))}
+              placeholder="9876543210"
+              placeholderTextColor={Colors.textTertiary}
+              keyboardType="phone-pad"
+              returnKeyType="done"
+              onSubmitEditing={handleSend}
+              autoFocus
+              maxLength={10}
+            />
           </View>
 
           <Pressable
             style={({ pressed }) => [
-              styles.btn,
-              { opacity: pressed || loading ? 0.85 : 1 },
+              styles.sendBtn,
+              !isValid && styles.sendBtnDisabled,
+              { opacity: pressed ? 0.85 : 1 },
             ]}
-            onPress={handleSendOtp}
-            disabled={loading}
+            onPress={handleSend}
+            disabled={loading || !isValid}
           >
             {loading ? (
               <ActivityIndicator size="small" color="#fff" />
             ) : (
-              <Text style={styles.btnText}>Send OTP</Text>
+              <>
+                <Text style={styles.sendBtnText}>Send OTP</Text>
+                <Feather name="arrow-right" size={17} color="#fff" />
+              </>
             )}
           </Pressable>
-
-          <Text style={styles.legal}>
-            By continuing, you agree to our Terms of Service and Privacy Policy
-          </Text>
         </View>
+
+        {/* Features */}
+        <View style={styles.features}>
+          <View style={styles.featureItem}>
+            <View style={styles.featureIcon}>
+              <Feather name="clock" size={16} color={Colors.success} />
+            </View>
+            <Text style={styles.featureText}>60-min try window</Text>
+          </View>
+          <View style={styles.featureItem}>
+            <View style={styles.featureIcon}>
+              <Feather name="truck" size={16} color={Colors.primary} />
+            </View>
+            <Text style={styles.featureText}>30-min delivery</Text>
+          </View>
+          <View style={styles.featureItem}>
+            <View style={styles.featureIcon}>
+              <Feather name="refresh-cw" size={16} color={Colors.primary} />
+            </View>
+            <Text style={styles.featureText}>Free returns</Text>
+          </View>
+        </View>
+
+        <Text style={styles.terms}>
+          By continuing, you agree to our Terms of Service & Privacy Policy
+        </Text>
       </View>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.surface,
-  },
-  closeBtn: {
-    alignSelf: "flex-end",
-    padding: 20,
+  root: { flex: 1, backgroundColor: Colors.background },
+  back: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    marginHorizontal: 12,
+    marginTop: 4,
   },
   content: {
     flex: 1,
-    paddingHorizontal: 28,
+    paddingHorizontal: 24,
     paddingTop: 24,
+    gap: 24,
+    justifyContent: "center",
+    paddingBottom: 40,
+  },
+  brandWrap: { alignItems: "center", gap: 6 },
+  logo: { fontSize: 36, fontFamily: "Inter_700Bold", letterSpacing: 6, color: Colors.primary },
+  tagline: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary },
+  formCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: 20,
+    padding: 24,
+    borderWidth: 1,
+    borderColor: Colors.border,
     gap: 16,
   },
-  logo: {
-    fontSize: 20,
-    fontFamily: "Inter_700Bold",
-    letterSpacing: 4,
-    color: Colors.primary,
-  },
-  heading: {
-    fontSize: 32,
-    fontFamily: "Inter_700Bold",
-    color: Colors.text,
-    lineHeight: 40,
-    marginTop: 8,
-  },
-  subheading: {
-    fontSize: 16,
-    fontFamily: "Inter_400Regular",
-    color: Colors.textSecondary,
-    lineHeight: 24,
-  },
-  inputGroup: {
-    marginTop: 16,
-  },
+  formTitle: { fontSize: 22, fontFamily: "Inter_700Bold", color: Colors.text },
+  formSub: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary, lineHeight: 20 },
   phoneRow: {
     flexDirection: "row",
-    gap: 10,
     alignItems: "center",
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    borderRadius: 14,
+    overflow: "hidden",
+    backgroundColor: Colors.background,
   },
   countryCode: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     paddingHorizontal: 14,
-    paddingVertical: 16,
+    paddingVertical: 14,
+    borderRightWidth: 1,
+    borderRightColor: Colors.border,
     backgroundColor: Colors.surfaceSecondary,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Colors.border,
   },
-  countryCodeText: {
-    fontSize: 15,
-    fontFamily: "Inter_500Medium",
-    color: Colors.text,
-  },
+  flag: { fontSize: 16 },
+  countryNum: { fontSize: 15, fontFamily: "Inter_600SemiBold", color: Colors.text },
   phoneInput: {
     flex: 1,
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    backgroundColor: Colors.surfaceSecondary,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Colors.border,
     fontSize: 18,
     fontFamily: "Inter_500Medium",
     color: Colors.text,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     letterSpacing: 1,
   },
-  btn: {
+  sendBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
     backgroundColor: Colors.primary,
     paddingVertical: 16,
     borderRadius: 14,
+  },
+  sendBtnDisabled: { opacity: 0.5 },
+  sendBtnText: { color: "#fff", fontSize: 16, fontFamily: "Inter_600SemiBold" },
+  features: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  featureItem: { alignItems: "center", gap: 8 },
+  featureIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Colors.background,
     alignItems: "center",
-    marginTop: 8,
+    justifyContent: "center",
   },
-  btnText: {
-    color: "#fff",
-    fontSize: 16,
-    fontFamily: "Inter_600SemiBold",
-  },
-  legal: {
-    fontSize: 12,
+  featureText: { fontSize: 11, fontFamily: "Inter_500Medium", color: Colors.text, textAlign: "center" },
+  terms: {
+    fontSize: 11,
     fontFamily: "Inter_400Regular",
     color: Colors.textTertiary,
     textAlign: "center",
-    lineHeight: 18,
+    lineHeight: 16,
   },
 });

@@ -10,7 +10,7 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { router } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -20,39 +20,45 @@ import { useCart } from "@/context/CartContext";
 
 type Address = {
   id: string;
-  label: string;
+  label?: string;
   addressLine1: string;
+  addressLine2?: string;
   city: string;
+  state?: string;
   pincode: string;
+  isDefault?: boolean;
 };
 
 export default function CheckoutScreen() {
   const insets = useSafeAreaInsets();
   const { items, clearCart } = useCart();
+  const qc = useQueryClient();
   const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
-  const [paymentStep, setPaymentStep] = useState(false);
-  const [orderId, setOrderId] = useState<string | null>(null);
-
-  const { data: addressData, isLoading: addressLoading } = useQuery({
-    queryKey: ["addresses"],
-    queryFn: () => api.get<{ addresses: Address[] }>("/addresses"),
-  });
-
-  const addresses = addressData?.addresses || [];
-
-  useEffect(() => {
-    if (addresses.length > 0 && !selectedAddress) {
-      setSelectedAddress(addresses[0].id);
-    }
-  }, [addresses]);
-
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
-  const total = items.reduce((sum, item) => {
-    return sum + (item.variant?.price || 0) * item.quantity;
-  }, 0);
+  const { data: addrData, isLoading: addrLoading } = useQuery({
+    queryKey: ["addresses"],
+    queryFn: () => api.get<any>("/addresses"),
+  });
+
+  const addresses: Address[] = addrData
+    ? Array.isArray(addrData)
+      ? addrData
+      : addrData.addresses ?? []
+    : [];
+
+  useEffect(() => {
+    if (addresses.length > 0 && !selectedAddress) {
+      const def = addresses.find((a) => a.isDefault) ?? addresses[0];
+      setSelectedAddress(def.id);
+    }
+  }, [addresses]);
+
+  const subtotal = items.reduce((s, i) => s + (i.variant?.price ?? 0) * i.quantity, 0);
+  const deliveryFee = 0;
+  const total = subtotal + deliveryFee;
 
   const handlePlaceOrder = async () => {
     if (!selectedAddress) {
@@ -61,177 +67,206 @@ export default function CheckoutScreen() {
     }
     setPlacingOrder(true);
     try {
-      const checkoutRes = await api.post<{ orderId: string; amount: number; deliveryETA: string }>(
-        "/checkout",
-        { addressId: selectedAddress }
-      );
-      setOrderId(checkoutRes.orderId);
-
-      // Create Razorpay order
-      const paymentRes = await api.post<{ razorpayOrderId: string; paymentLink?: string }>(
-        "/payments/razorpay/create",
-        { orderId: checkoutRes.orderId }
-      );
-
-      // In MVP, simulate payment success
-      await api.post("/payments/razorpay/verify", {
-        orderId: checkoutRes.orderId,
-        razorpayOrderId: paymentRes.razorpayOrderId,
-        paymentStatus: "SUCCESS",
+      // Step 1: Create checkout / order
+      const orderRes = await api.post<any>("/checkout", {
+        addressId: selectedAddress,
+        items: items.map((i) => ({ variantId: i.variantId, quantity: i.quantity })),
       });
 
-      await clearCart();
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      const orderId: string = orderRes.orderId ?? orderRes.id ?? orderRes.order?.id;
 
-      router.replace({
-        pathname: "/order/[id]",
-        params: { id: checkoutRes.orderId },
+      // Step 2: Create Razorpay payment order
+      const paymentRes = await api.post<any>("/payments/razorpay/create", {
+        orderId,
+        amount: total,
       });
+
+      const razorpayOrderId = paymentRes.razorpayOrderId ?? paymentRes.id;
+
+      // Step 3: On real device, open Razorpay SDK here.
+      // For now, simulate success by verifying with the server.
+      Alert.alert(
+        "Proceed to Payment",
+        `Order Total: ₹${total.toLocaleString("en-IN")}\n\nOn your device, the Razorpay payment sheet will open automatically.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Simulate Payment",
+            onPress: async () => {
+              try {
+                await api.post("/payments/razorpay/verify", {
+                  orderId,
+                  razorpayOrderId,
+                  razorpayPaymentId: `pay_simulated_${Date.now()}`,
+                  razorpaySignature: "simulated_signature",
+                });
+                await clearCart();
+                qc.invalidateQueries({ queryKey: ["orders"] });
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                router.replace({ pathname: "/order/[id]", params: { id: orderId } });
+              } catch (e: any) {
+                Alert.alert("Payment Error", e.message ?? "Payment verification failed");
+              }
+            },
+          },
+        ]
+      );
     } catch (e: any) {
-      Alert.alert("Order Failed", e.message || "Something went wrong. Please try again.");
+      Alert.alert("Checkout Error", e.message ?? "Could not place order. Please try again.");
     } finally {
       setPlacingOrder(false);
     }
   };
 
-  if (items.length === 0) {
-    return (
-      <View style={[styles.container, { paddingTop: topPad }]}>
-        <Pressable style={styles.backBtn} onPress={() => router.back()}>
-          <Feather name="arrow-left" size={22} color={Colors.text} />
-        </Pressable>
-        <View style={styles.center}>
-          <Text style={styles.emptyText}>Your cart is empty</Text>
-        </View>
-      </View>
-    );
-  }
-
   return (
-    <View style={[styles.container, { paddingTop: topPad }]}>
+    <View style={[styles.root, { paddingTop: topPad }]}>
+      {/* Header */}
       <View style={styles.header}>
-        <Pressable style={styles.backBtn} onPress={() => router.back()}>
+        <Pressable style={styles.back} onPress={() => router.back()}>
           <Feather name="arrow-left" size={22} color={Colors.text} />
         </Pressable>
         <Text style={styles.title}>Checkout</Text>
       </View>
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPad + 120 }]}
-      >
-        {/* Delivery Address */}
+      <ScrollView showsVerticalScrollIndicator={false}
+        contentContainerStyle={[styles.scroll, { paddingBottom: bottomPad + 120 }]}>
+
+        {/* Delivery address */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
+            <Feather name="map-pin" size={16} color={Colors.primary} />
             <Text style={styles.sectionTitle}>Delivery Address</Text>
-            <Pressable onPress={() => router.push("/addresses")}>
-              <Text style={styles.addLink}>+ Add New</Text>
+            <Pressable
+              style={styles.addLink}
+              onPress={() => router.push("/addresses")}
+            >
+              <Text style={styles.addLinkText}>+ Add New</Text>
             </Pressable>
           </View>
 
-          {addressLoading ? (
-            <ActivityIndicator size="small" color={Colors.primary} style={{ padding: 16 }} />
+          {addrLoading ? (
+            <View style={styles.loadingBox}>
+              <ActivityIndicator color={Colors.primary} />
+            </View>
           ) : addresses.length === 0 ? (
-            <Pressable
-              style={styles.addAddressCard}
-              onPress={() => router.push("/addresses")}
-            >
-              <Feather name="plus-circle" size={20} color={Colors.primary} />
-              <Text style={styles.addAddressText}>Add a delivery address</Text>
+            <Pressable style={styles.addAddrCard} onPress={() => router.push("/addresses")}>
+              <Feather name="plus-circle" size={22} color={Colors.primary} />
+              <Text style={styles.addAddrText}>Add a delivery address</Text>
             </Pressable>
           ) : (
-            addresses.map((addr) => (
-              <Pressable
-                key={addr.id}
-                style={[
-                  styles.addressCard,
-                  selectedAddress === addr.id && styles.addressCardSelected,
-                ]}
-                onPress={() => setSelectedAddress(addr.id)}
-              >
-                <View style={styles.addressRadio}>
-                  <View
-                    style={[
-                      styles.radioOuter,
-                      selectedAddress === addr.id && styles.radioOuterSelected,
-                    ]}
-                  >
-                    {selectedAddress === addr.id && <View style={styles.radioInner} />}
+            <View style={styles.addrList}>
+              {addresses.map((a) => (
+                <Pressable
+                  key={a.id}
+                  style={[styles.addrCard, selectedAddress === a.id && styles.addrCardActive]}
+                  onPress={() => {
+                    setSelectedAddress(a.id);
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  }}
+                >
+                  <View style={[
+                    styles.addrRadio,
+                    selectedAddress === a.id && styles.addrRadioActive,
+                  ]}>
+                    {selectedAddress === a.id && <View style={styles.addrRadioDot} />}
                   </View>
-                </View>
-                <View style={styles.addressContent}>
-                  <Text style={styles.addressLabel}>{addr.label}</Text>
-                  <Text style={styles.addressText}>{addr.addressLine1}</Text>
-                  <Text style={styles.addressText}>
-                    {addr.city}, {addr.pincode}
-                  </Text>
-                </View>
-              </Pressable>
-            ))
+                  <View style={{ flex: 1 }}>
+                    {a.label && <Text style={styles.addrLabel}>{a.label}</Text>}
+                    <Text style={styles.addrLine}>{a.addressLine1}</Text>
+                    {a.addressLine2 ? <Text style={styles.addrLine}>{a.addressLine2}</Text> : null}
+                    <Text style={styles.addrLine}>
+                      {a.city}{a.state ? `, ${a.state}` : ""} — {a.pincode}
+                    </Text>
+                  </View>
+                  {a.isDefault && (
+                    <View style={styles.defaultBadge}>
+                      <Text style={styles.defaultBadgeText}>Default</Text>
+                    </View>
+                  )}
+                </Pressable>
+              ))}
+            </View>
           )}
         </View>
 
-        {/* Order Summary */}
+        {/* Order items */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Order Summary</Text>
-          <View style={styles.summaryCard}>
+          <View style={styles.sectionHeader}>
+            <Feather name="package" size={16} color={Colors.primary} />
+            <Text style={styles.sectionTitle}>Order Items ({items.length})</Text>
+          </View>
+          <View style={styles.itemsList}>
             {items.map((item) => (
-              <View key={item.id} style={styles.summaryRow}>
-                <Text style={styles.summaryItemName} numberOfLines={1}>
-                  {item.variant?.product?.name || "Item"}{" "}
-                  {item.variant?.size ? `(${item.variant.size})` : ""}
-                  {" "}× {item.quantity}
+              <View key={item.id} style={styles.itemRow}>
+                <View style={styles.itemDot} />
+                <Text style={styles.itemName} numberOfLines={1}>
+                  {item.variant?.product?.name ?? "Item"}
+                  {item.variant?.size ? ` · ${item.variant.size}` : ""}
+                  {item.variant?.color ? ` · ${item.variant.color}` : ""}
                 </Text>
-                <Text style={styles.summaryItemPrice}>
-                  ₹{((item.variant?.price || 0) * item.quantity).toLocaleString()}
+                <Text style={styles.itemQty}>×{item.quantity}</Text>
+                <Text style={styles.itemPrice}>
+                  ₹{((item.variant?.price ?? 0) * item.quantity).toLocaleString("en-IN")}
                 </Text>
               </View>
             ))}
-            <View style={styles.summaryDivider} />
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryTotal}>Total</Text>
-              <Text style={styles.summaryTotalAmount}>₹{total.toLocaleString()}</Text>
+          </View>
+        </View>
+
+        {/* Price breakdown */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Feather name="tag" size={16} color={Colors.primary} />
+            <Text style={styles.sectionTitle}>Price Details</Text>
+          </View>
+          <View style={styles.priceBreakdown}>
+            <View style={styles.priceRow}>
+              <Text style={styles.priceLabel}>Subtotal</Text>
+              <Text style={styles.priceVal}>₹{subtotal.toLocaleString("en-IN")}</Text>
+            </View>
+            <View style={styles.priceRow}>
+              <Text style={styles.priceLabel}>Delivery</Text>
+              <Text style={[styles.priceVal, { color: Colors.success }]}>FREE</Text>
+            </View>
+            <View style={[styles.priceRow, styles.priceTotalRow]}>
+              <Text style={styles.priceTotalLabel}>Total</Text>
+              <Text style={styles.priceTotalVal}>₹{total.toLocaleString("en-IN")}</Text>
             </View>
           </View>
         </View>
 
-        {/* Delivery Info */}
-        <View style={styles.infoCard}>
-          <View style={styles.infoRow}>
-            <Feather name="truck" size={16} color={Colors.primary} />
-            <Text style={styles.infoText}>Delivery in ~30 minutes</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Feather name="clock" size={16} color={Colors.success} />
-            <Text style={styles.infoText}>60-min try session after delivery</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Feather name="refresh-cw" size={16} color={Colors.primary} />
-            <Text style={styles.infoText}>Return what you don't love — free</Text>
+        {/* DRIPP promise */}
+        <View style={styles.promiseCard}>
+          <Feather name="clock" size={20} color={Colors.success} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.promiseTitle}>60-Minute Try Session</Text>
+            <Text style={styles.promiseSub}>
+              After delivery, you get 60 minutes to try every item. Keep what you love, return the rest — free of charge.
+            </Text>
           </View>
         </View>
       </ScrollView>
 
-      {/* Place Order */}
-      <View style={[styles.footer, { paddingBottom: bottomPad + 16 }]}>
-        <View style={styles.footerTotal}>
-          <Text style={styles.footerTotalLabel}>Pay</Text>
-          <Text style={styles.footerTotalAmount}>₹{total.toLocaleString()}</Text>
+      {/* CTA */}
+      <View style={[styles.footer, { paddingBottom: bottomPad + 12 }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.footerLabel}>Total payable</Text>
+          <Text style={styles.footerTotal}>₹{total.toLocaleString("en-IN")}</Text>
         </View>
         <Pressable
           style={({ pressed }) => [
-            styles.placeOrderBtn,
+            styles.payBtn,
             { opacity: pressed || placingOrder ? 0.85 : 1 },
           ]}
           onPress={handlePlaceOrder}
-          disabled={placingOrder}
+          disabled={placingOrder || items.length === 0}
         >
           {placingOrder ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : (
             <>
-              <Feather name="credit-card" size={18} color="#fff" />
-              <Text style={styles.placeOrderText}>Pay with Razorpay</Text>
+              <Text style={styles.payBtnText}>Pay with Razorpay</Text>
+              <Feather name="arrow-right" size={17} color="#fff" />
             </>
           )}
         </Pressable>
@@ -241,83 +276,55 @@ export default function CheckoutScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
+  root: { flex: 1, backgroundColor: Colors.background },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingVertical: 12,
-    gap: 12,
+    gap: 10,
   },
-  backBtn: {
-    width: 40,
-    height: 40,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  title: {
-    fontSize: 22,
-    fontFamily: "Inter_700Bold",
-    color: Colors.text,
-  },
-  scrollContent: {
-    paddingHorizontal: 20,
-    gap: 20,
-  },
+  back: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  title: { fontSize: 22, fontFamily: "Inter_700Bold", color: Colors.text },
+  scroll: { paddingHorizontal: 16, gap: 16 },
   section: {
-    gap: 12,
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: 16,
+    gap: 14,
   },
-  sectionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontFamily: "Inter_700Bold",
-    color: Colors.text,
-  },
-  addLink: {
-    fontSize: 14,
-    fontFamily: "Inter_600SemiBold",
-    color: Colors.primary,
-  },
-  addAddressCard: {
+  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  sectionTitle: { flex: 1, fontSize: 15, fontFamily: "Inter_700Bold", color: Colors.text },
+  addLink: {},
+  addLinkText: { fontSize: 13, fontFamily: "Inter_600SemiBold", color: Colors.primary },
+  loadingBox: { alignItems: "center", paddingVertical: 16 },
+  addAddrCard: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    padding: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
     borderRadius: 12,
-    borderWidth: 2,
-    borderColor: Colors.primary,
+    borderWidth: 1.5,
     borderStyle: "dashed",
+    borderColor: Colors.primary,
   },
-  addAddressText: {
-    fontSize: 15,
-    fontFamily: "Inter_500Medium",
-    color: Colors.primary,
-  },
-  addressCard: {
+  addAddrText: { fontSize: 14, fontFamily: "Inter_500Medium", color: Colors.primary },
+  addrList: { gap: 10 },
+  addrCard: {
     flexDirection: "row",
-    alignItems: "flex-start",
     gap: 12,
+    alignItems: "flex-start",
     padding: 14,
     borderRadius: 12,
-    backgroundColor: Colors.surface,
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: Colors.border,
+    backgroundColor: Colors.background,
   },
-  addressCardSelected: {
-    borderColor: Colors.primary,
-    backgroundColor: Colors.primary + "06",
-  },
-  addressRadio: {
-    paddingTop: 2,
-  },
-  radioOuter: {
+  addrCardActive: { borderColor: Colors.primary, backgroundColor: Colors.primary + "06" },
+  addrRadio: {
     width: 20,
     height: 20,
     borderRadius: 10,
@@ -325,131 +332,83 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
+    marginTop: 2,
   },
-  radioOuterSelected: {
-    borderColor: Colors.primary,
-  },
-  radioInner: {
+  addrRadioActive: { borderColor: Colors.primary },
+  addrRadioDot: {
     width: 10,
     height: 10,
     borderRadius: 5,
     backgroundColor: Colors.primary,
   },
-  addressContent: {
-    flex: 1,
-    gap: 2,
+  addrLabel: { fontSize: 13, fontFamily: "Inter_700Bold", color: Colors.text, marginBottom: 3 },
+  addrLine: { fontSize: 13, fontFamily: "Inter_400Regular", color: Colors.textSecondary, lineHeight: 19 },
+  defaultBadge: {
+    backgroundColor: Colors.success + "18",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    alignSelf: "flex-start",
   },
-  addressLabel: {
-    fontSize: 14,
-    fontFamily: "Inter_600SemiBold",
-    color: Colors.text,
-  },
-  addressText: {
-    fontSize: 13,
-    fontFamily: "Inter_400Regular",
-    color: Colors.textSecondary,
-    lineHeight: 20,
-  },
-  summaryCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    gap: 10,
-  },
-  summaryRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  summaryItemName: {
-    flex: 1,
-    fontSize: 14,
-    fontFamily: "Inter_400Regular",
-    color: Colors.textSecondary,
-    marginRight: 8,
-  },
-  summaryItemPrice: {
-    fontSize: 14,
-    fontFamily: "Inter_600SemiBold",
-    color: Colors.text,
-  },
-  summaryDivider: {
-    height: 1,
-    backgroundColor: Colors.border,
-  },
-  summaryTotal: {
-    fontSize: 16,
-    fontFamily: "Inter_700Bold",
-    color: Colors.text,
-  },
-  summaryTotalAmount: {
-    fontSize: 18,
-    fontFamily: "Inter_700Bold",
-    color: Colors.primary,
-  },
-  infoCard: {
-    backgroundColor: Colors.primary + "08",
-    borderRadius: 12,
-    padding: 16,
-    gap: 10,
-  },
-  infoRow: {
+  defaultBadgeText: { fontSize: 10, fontFamily: "Inter_600SemiBold", color: Colors.success },
+  itemsList: { gap: 10 },
+  itemRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
   },
-  infoText: {
-    fontSize: 14,
-    fontFamily: "Inter_500Medium",
-    color: Colors.text,
+  itemDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.border },
+  itemName: { flex: 1, fontSize: 13, fontFamily: "Inter_500Medium", color: Colors.text },
+  itemQty: { fontSize: 13, fontFamily: "Inter_500Medium", color: Colors.textSecondary },
+  itemPrice: { fontSize: 13, fontFamily: "Inter_700Bold", color: Colors.primary },
+  priceBreakdown: { gap: 10 },
+  priceRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  priceLabel: { fontSize: 14, fontFamily: "Inter_400Regular", color: Colors.textSecondary },
+  priceVal: { fontSize: 14, fontFamily: "Inter_600SemiBold", color: Colors.text },
+  priceTotalRow: {
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    paddingTop: 10,
+    marginTop: 2,
+  },
+  priceTotalLabel: { fontSize: 16, fontFamily: "Inter_700Bold", color: Colors.text },
+  priceTotalVal: { fontSize: 18, fontFamily: "Inter_700Bold", color: Colors.primary },
+  promiseCard: {
+    flexDirection: "row",
+    gap: 12,
+    alignItems: "flex-start",
+    backgroundColor: Colors.success + "12",
+    borderRadius: 14,
+    padding: 16,
+  },
+  promiseTitle: { fontSize: 14, fontFamily: "Inter_700Bold", color: Colors.text, marginBottom: 4 },
+  promiseSub: {
+    fontSize: 12,
+    fontFamily: "Inter_400Regular",
+    color: Colors.textSecondary,
+    lineHeight: 18,
   },
   footer: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 14,
     backgroundColor: Colors.surface,
     borderTopWidth: 1,
     borderTopColor: Colors.border,
-    gap: 12,
   },
-  footerTotal: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  footerTotalLabel: {
-    fontSize: 16,
-    fontFamily: "Inter_500Medium",
-    color: Colors.textSecondary,
-  },
-  footerTotalAmount: {
-    fontSize: 22,
-    fontFamily: "Inter_700Bold",
-    color: Colors.primary,
-  },
-  placeOrderBtn: {
+  footerLabel: { fontSize: 12, fontFamily: "Inter_500Medium", color: Colors.textSecondary },
+  footerTotal: { fontSize: 22, fontFamily: "Inter_700Bold", color: Colors.primary },
+  payBtn: {
+    flex: 1,
     backgroundColor: Colors.primary,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 10,
-    paddingVertical: 16,
+    gap: 8,
+    paddingVertical: 15,
     borderRadius: 14,
   },
-  placeOrderText: {
-    color: "#fff",
-    fontSize: 16,
-    fontFamily: "Inter_600SemiBold",
-  },
-  center: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyText: {
-    fontSize: 18,
-    fontFamily: "Inter_500Medium",
-    color: Colors.textSecondary,
-  },
+  payBtnText: { color: "#fff", fontSize: 15, fontFamily: "Inter_600SemiBold" },
 });

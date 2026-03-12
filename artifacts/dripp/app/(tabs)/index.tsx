@@ -1,23 +1,26 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useRef, useCallback } from "react";
 import {
+  Animated,
   FlatList,
+  Image,
+  Platform,
   Pressable,
+  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
-  Image,
-  ActivityIndicator,
-  Platform,
 } from "react-native";
 import { router } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
-import { SymbolView } from "expo-symbols";
+import * as Haptics from "expo-haptics";
 import Colors from "@/constants/colors";
 import { api } from "@/lib/api";
 import { useCart } from "@/context/CartContext";
+import { ProductCardSkeleton } from "@/components/Skeleton";
 
 type Product = {
   id: string;
@@ -26,40 +29,65 @@ type Product = {
   price?: number;
   images?: string[];
   description?: string;
-  category?: { name: string };
-  variants?: { price: number }[];
+  category?: { name: string; id?: string };
+  variants?: { price: number; id: string }[];
 };
 
-const CATEGORIES = ["All", "Tops", "Bottoms", "Dresses", "Outerwear", "Shoes"];
+type Category = { id: string; name: string };
 
-function ProductCard({ item }: { item: Product }) {
-  const imageUrl = item.images?.[0] || null;
+const ALL = "all";
+
+function ProductCard({ item, index }: { item: Product; index: number }) {
+  const imageUrl = item.images?.[0] ?? null;
   const price = item.variants?.[0]?.price ?? item.price ?? 0;
+  const scale = useRef(new Animated.Value(1)).current;
+
+  const onPressIn = () =>
+    Animated.spring(scale, { toValue: 0.97, useNativeDriver: true, speed: 30 }).start();
+  const onPressOut = () =>
+    Animated.spring(scale, { toValue: 1, useNativeDriver: true, speed: 30 }).start();
 
   return (
-    <Pressable
-      style={({ pressed }) => [styles.card, { opacity: pressed ? 0.92 : 1 }]}
-      onPress={() => router.push({ pathname: "/product/[slug]", params: { slug: item.slug } })}
-    >
-      <View style={styles.cardImage}>
-        {imageUrl ? (
-          <Image source={{ uri: imageUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        ) : (
-          <View style={[StyleSheet.absoluteFill, styles.imagePlaceholder]}>
-            <Feather name="image" size={32} color={Colors.textTertiary} />
+    <Animated.View style={[{ transform: [{ scale }] }, styles.cardWrap]}>
+      <Pressable
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          router.push({ pathname: "/product/[slug]", params: { slug: item.slug } });
+        }}
+        style={styles.card}
+      >
+        <View style={styles.cardImage}>
+          {imageUrl ? (
+            <Image
+              source={{ uri: imageUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.imagePlaceholder}>
+              <Feather name="image" size={28} color={Colors.textTertiary} />
+            </View>
+          )}
+          {/* Try badge */}
+          <View style={styles.tryBadge}>
+            <Text style={styles.tryBadgeText}>Try</Text>
           </View>
-        )}
-      </View>
-      <View style={styles.cardInfo}>
-        <Text style={styles.cardCategory} numberOfLines={1}>
-          {item.category?.name || "Fashion"}
-        </Text>
-        <Text style={styles.cardName} numberOfLines={2}>
-          {item.name}
-        </Text>
-        <Text style={styles.cardPrice}>₹{price.toLocaleString()}</Text>
-      </View>
-    </Pressable>
+        </View>
+        <View style={styles.cardInfo}>
+          <Text style={styles.cardCategory} numberOfLines={1}>
+            {item.category?.name ?? "Fashion"}
+          </Text>
+          <Text style={styles.cardName} numberOfLines={2}>
+            {item.name}
+          </Text>
+          <View style={styles.cardPriceRow}>
+            <Text style={styles.cardPrice}>₹{price.toLocaleString("en-IN")}</Text>
+          </View>
+        </View>
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -67,107 +95,173 @@ export default function ShopScreen() {
   const insets = useSafeAreaInsets();
   const { itemCount } = useCart();
   const [search, setSearch] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("All");
+  const [selectedCatId, setSelectedCatId] = useState<string>(ALL);
+  const [refreshing, setRefreshing] = useState(false);
+  const searchRef = useRef<TextInput>(null);
 
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
+
+  // Fetch categories
+  const { data: catData } = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => api.get<{ categories: Category[] } | Category[]>("/categories"),
+  });
+  const rawCats = catData
+    ? Array.isArray(catData)
+      ? catData
+      : (catData as any).categories ?? []
+    : [];
+  const categories: Category[] = [{ id: ALL, name: "All" }, ...rawCats];
+
+  // Fetch products — use /search?q= for search, /products for browse
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ["products", search, selectedCategory],
+    queryKey: ["products", search, selectedCatId],
     queryFn: async () => {
+      if (search.trim().length > 0) {
+        const res = await api.get<any>(`/search?q=${encodeURIComponent(search.trim())}`);
+        return Array.isArray(res) ? res : res.products ?? res.results ?? [];
+      }
       const params = new URLSearchParams();
-      if (search) params.set("search", search);
-      if (selectedCategory !== "All") params.set("category", selectedCategory.toLowerCase());
-      return api.get<{ products: Product[] }>(`/products?${params.toString()}`);
+      if (selectedCatId !== ALL) params.set("category", selectedCatId);
+      const res = await api.get<any>(`/products?${params.toString()}`);
+      return Array.isArray(res) ? res : res.products ?? [];
     },
+    placeholderData: [],
   });
 
-  const products = data?.products || [];
+  const products: Product[] = (data as Product[]) ?? [];
 
-  const topOffset = Platform.OS === "web" ? 67 : insets.top;
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await refetch();
+    setRefreshing(false);
+  }, [refetch]);
+
+  const renderSkeletons = () => (
+    <View style={styles.skeletonRow}>
+      <ProductCardSkeleton />
+      <ProductCardSkeleton />
+    </View>
+  );
 
   return (
-    <View style={[styles.container, { paddingTop: topOffset }]}>
+    <View style={[styles.container, { paddingTop: topPad }]}>
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.logo}>DRIPP</Text>
+        <View>
+          <Text style={styles.logo}>DRIPP</Text>
+          <Text style={styles.tagline}>Try before you buy</Text>
+        </View>
         <Pressable
-          style={styles.cartButton}
-          onPress={() => router.push("/cart")}
+          style={styles.cartBtn}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            router.push("/cart");
+          }}
         >
-          {Platform.OS === "ios" ? (
-            <SymbolView name="bag" tintColor={Colors.primary} size={22} />
-          ) : (
-            <Feather name="shopping-bag" size={22} color={Colors.primary} />
-          )}
+          <Feather name="shopping-bag" size={22} color={Colors.primary} />
           {itemCount > 0 && (
-            <View style={styles.cartBadge}>
-              <Text style={styles.cartBadgeText}>{itemCount}</Text>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>{itemCount > 9 ? "9+" : itemCount}</Text>
             </View>
           )}
         </Pressable>
       </View>
 
-      {/* Search Bar */}
-      <View style={styles.searchRow}>
-        <View style={styles.searchBar}>
+      {/* Search */}
+      <View style={styles.searchWrap}>
+        <Pressable style={styles.searchBar} onPress={() => searchRef.current?.focus()}>
           <Feather name="search" size={16} color={Colors.textSecondary} />
           <TextInput
+            ref={searchRef}
             style={styles.searchInput}
-            placeholder="Search styles..."
+            placeholder="Search styles, brands..."
             placeholderTextColor={Colors.textTertiary}
             value={search}
             onChangeText={setSearch}
             returnKeyType="search"
           />
           {search.length > 0 && (
-            <Pressable onPress={() => setSearch("")}>
-              <Feather name="x" size={16} color={Colors.textSecondary} />
+            <Pressable
+              hitSlop={8}
+              onPress={() => {
+                setSearch("");
+                searchRef.current?.blur();
+              }}
+            >
+              <Feather name="x-circle" size={16} color={Colors.textSecondary} />
             </Pressable>
           )}
-        </View>
+        </Pressable>
       </View>
 
-      {/* Categories */}
-      <FlatList
+      {/* Categories horizontal scroll */}
+      <ScrollView
         horizontal
-        data={CATEGORIES}
-        keyExtractor={(c) => c}
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.categoriesContainer}
-        renderItem={({ item: cat }) => (
+        contentContainerStyle={styles.catsContainer}
+        style={styles.catsScroll}
+      >
+        {categories.map((c) => (
           <Pressable
-            style={[styles.categoryChip, selectedCategory === cat && styles.categoryChipActive]}
-            onPress={() => setSelectedCategory(cat)}
+            key={c.id}
+            style={[styles.chip, selectedCatId === c.id && styles.chipActive]}
+            onPress={() => {
+              setSelectedCatId(c.id);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            }}
           >
-            <Text style={[styles.categoryText, selectedCategory === cat && styles.categoryTextActive]}>
-              {cat}
+            <Text style={[styles.chipText, selectedCatId === c.id && styles.chipTextActive]}>
+              {c.name}
             </Text>
           </Pressable>
-        )}
-      />
+        ))}
+      </ScrollView>
 
-      {/* Products */}
+      {/* Products grid */}
       {isLoading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={Colors.primary} />
-        </View>
-      ) : products.length === 0 ? (
-        <View style={styles.center}>
-          <Feather name="inbox" size={48} color={Colors.textTertiary} />
-          <Text style={styles.emptyText}>No products found</Text>
-        </View>
+        <ScrollView contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
+          {renderSkeletons()}
+          {renderSkeletons()}
+          {renderSkeletons()}
+        </ScrollView>
       ) : (
         <FlatList
           data={products}
-          keyExtractor={(p) => p.id}
+          keyExtractor={(p, i) => p.id ?? String(i)}
           numColumns={2}
-          columnWrapperStyle={styles.row}
           contentContainerStyle={[
-            styles.productList,
-            { paddingBottom: insets.bottom + 100 },
+            styles.grid,
+            { paddingBottom: (Platform.OS === "web" ? 34 : insets.bottom) + 100 },
           ]}
+          columnWrapperStyle={styles.gridRow}
           showsVerticalScrollIndicator={false}
-          onRefresh={refetch}
-          refreshing={isLoading}
-          renderItem={({ item }) => <ProductCard item={item} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={Colors.primary}
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyWrap}>
+              <View style={styles.emptyIcon}>
+                <Feather name="search" size={32} color={Colors.textTertiary} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {search ? "No results found" : "No products available"}
+              </Text>
+              <Text style={styles.emptySubtitle}>
+                {search ? `Try a different search term` : "Check back soon for new arrivals"}
+              </Text>
+              {search ? (
+                <Pressable onPress={() => setSearch("")} style={styles.clearBtn}>
+                  <Text style={styles.clearBtnText}>Clear Search</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          }
+          renderItem={({ item, index }) => <ProductCard item={item} index={index} />}
         />
       )}
     </View>
@@ -175,59 +269,61 @@ export default function ShopScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 20,
-    paddingVertical: 12,
+    paddingVertical: 10,
   },
   logo: {
-    fontSize: 24,
+    fontSize: 22,
     fontFamily: "Inter_700Bold",
-    letterSpacing: 3,
+    letterSpacing: 4,
     color: Colors.primary,
   },
-  cartButton: {
-    width: 40,
-    height: 40,
+  tagline: {
+    fontSize: 11,
+    fontFamily: "Inter_400Regular",
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  cartBtn: {
+    width: 44,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
+    backgroundColor: Colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  cartBadge: {
+  badge: {
     position: "absolute",
-    top: 0,
-    right: 0,
+    top: -4,
+    right: -4,
     backgroundColor: Colors.accent,
-    borderRadius: 8,
-    minWidth: 16,
-    height: 16,
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 3,
+    paddingHorizontal: 4,
+    borderWidth: 2,
+    borderColor: Colors.background,
   },
-  cartBadgeText: {
-    color: "#fff",
-    fontSize: 10,
-    fontFamily: "Inter_700Bold",
-  },
-  searchRow: {
-    paddingHorizontal: 20,
-    paddingBottom: 12,
-  },
+  badgeText: { color: "#fff", fontSize: 10, fontFamily: "Inter_700Bold" },
+  searchWrap: { paddingHorizontal: 16, paddingBottom: 12 },
   searchBar: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: Colors.surface,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
+    paddingVertical: 12,
+    gap: 10,
     borderWidth: 1,
     borderColor: Colors.border,
   },
@@ -236,42 +332,31 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: "Inter_400Regular",
     color: Colors.text,
+    padding: 0,
   },
-  categoriesContainer: {
+  catsScroll: { maxHeight: 50 },
+  catsContainer: {
     paddingHorizontal: 16,
     gap: 8,
-    paddingBottom: 16,
+    paddingBottom: 4,
+    alignItems: "center",
   },
-  categoryChip: {
+  chip: {
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 20,
     backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  categoryChipActive: {
-    backgroundColor: Colors.primary,
-    borderColor: Colors.primary,
-  },
-  categoryText: {
-    fontSize: 13,
-    fontFamily: "Inter_500Medium",
-    color: Colors.text,
-  },
-  categoryTextActive: {
-    color: "#fff",
-  },
-  productList: {
-    paddingHorizontal: 12,
-  },
-  row: {
-    justifyContent: "space-between",
-    paddingHorizontal: 8,
-    marginBottom: 16,
-  },
+  chipActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  chipText: { fontSize: 13, fontFamily: "Inter_500Medium", color: Colors.text },
+  chipTextActive: { color: "#fff" },
+  grid: { paddingHorizontal: 16, paddingTop: 16 },
+  gridRow: { justifyContent: "space-between", marginBottom: 14 },
+  skeletonRow: { flexDirection: "row", justifyContent: "space-between", marginBottom: 14 },
+  cardWrap: { width: "48.5%" },
   card: {
-    width: "48%",
     backgroundColor: Colors.surface,
     borderRadius: 16,
     overflow: "hidden",
@@ -280,47 +365,66 @@ const styles = StyleSheet.create({
   },
   cardImage: {
     width: "100%",
-    aspectRatio: 0.85,
+    aspectRatio: 0.8,
     backgroundColor: Colors.surfaceSecondary,
-    overflow: "hidden",
+    position: "relative",
   },
-  imagePlaceholder: {
-    alignItems: "center",
-    justifyContent: "center",
+  imagePlaceholder: { flex: 1, alignItems: "center", justifyContent: "center" },
+  tryBadge: {
+    position: "absolute",
+    top: 8,
+    left: 8,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  cardInfo: {
-    padding: 12,
-    gap: 2,
-  },
+  tryBadgeText: { color: "#fff", fontSize: 10, fontFamily: "Inter_700Bold", letterSpacing: 0.5 },
+  cardInfo: { padding: 10, gap: 3 },
   cardCategory: {
-    fontSize: 11,
-    fontFamily: "Inter_500Medium",
+    fontSize: 10,
+    fontFamily: "Inter_600SemiBold",
     color: Colors.textSecondary,
     textTransform: "uppercase",
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   cardName: {
-    fontSize: 14,
+    fontSize: 13,
     fontFamily: "Inter_600SemiBold",
     color: Colors.text,
-    lineHeight: 20,
-    marginTop: 2,
+    lineHeight: 18,
   },
-  cardPrice: {
-    fontSize: 15,
-    fontFamily: "Inter_700Bold",
-    color: Colors.primary,
-    marginTop: 4,
-  },
-  center: {
-    flex: 1,
+  cardPriceRow: { flexDirection: "row", alignItems: "center", marginTop: 2 },
+  cardPrice: { fontSize: 14, fontFamily: "Inter_700Bold", color: Colors.primary },
+  emptyWrap: {
     alignItems: "center",
     justifyContent: "center",
-    gap: 12,
+    paddingTop: 80,
+    paddingHorizontal: 40,
+    gap: 8,
   },
-  emptyText: {
-    fontSize: 16,
-    fontFamily: "Inter_500Medium",
+  emptyIcon: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: Colors.surfaceSecondary,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 8,
+  },
+  emptyTitle: { fontSize: 18, fontFamily: "Inter_600SemiBold", color: Colors.text },
+  emptySubtitle: {
+    fontSize: 14,
+    fontFamily: "Inter_400Regular",
     color: Colors.textSecondary,
+    textAlign: "center",
   },
+  clearBtn: {
+    marginTop: 12,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: Colors.primary,
+  },
+  clearBtnText: { color: "#fff", fontSize: 14, fontFamily: "Inter_600SemiBold" },
 });
