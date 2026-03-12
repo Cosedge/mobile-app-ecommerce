@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "DRIPP - Try Before You Buy"
+version = "1.0.0"
+id = "artifacts/dripp"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+localPort = 24189
+name = "expo"
+paths = ["/"]
+
+[services.development]
+run = "pnpm --filter @workspace/dripp run dev"
+
+[services.env]
+PORT = "24189"
+BASE_PATH = "/"
+
+[services.production]
+build = ["pnpm", "--filter", "@workspace/dripp", "run", "build"]
+run = ["pnpm", "--filter", "@workspace/dripp", "run", "serve"]

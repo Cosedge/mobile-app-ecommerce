@@ -1,0 +1,381 @@
+Aayush, below is the final instruction document you can directly paste to Antigravity.
+It assumes:
+
+Category / Attribute / Product / Variant already exist
+
+Driver app will NOT exist for MVP
+
+Driver operations handled via Admin
+
+Max 5 items per order
+
+Try-before-buy = 60 minutes
+
+30 minute delivery
+
+Razorpay payments
+
+Guest → login later supported
+
+This is the complete API list + implementation rules.
+
+DRIPP MVP — Backend API Specification for Antigravity
+General Notes
+
+Existing modules already implemented:
+
+Category
+Attribute
+Product
+Variant
+Media
+User
+Admin
+Mailer
+Blog
+Policy
+
+Do NOT recreate these APIs.
+
+Products will be fetched using the existing Product + Variant APIs.
+
+Core Business Rules
+Maximum items per order
+MAX_ITEMS_PER_ORDER = 5
+
+Validation required in checkout API.
+
+Delivery time
+DELIVERY_TARGET = 30 minutes
+
+Used only for ETA display.
+
+Try-before-buy timer
+TRY_SESSION_DURATION = 60 minutes
+
+Starts when order status becomes DELIVERED.
+
+Return logic
+
+User selects items to KEEP.
+
+Everything else is automatically RETURNED.
+
+Order State Machine
+
+Order statuses must follow this flow:
+
+PLACED
+CONFIRMED
+PACKED
+OUT_FOR_DELIVERY
+DELIVERED
+TRY_ACTIVE
+RETURN_REVIEW
+COMPLETED
+1. AUTH / SESSION APIs
+
+Guest browsing must be supported.
+
+Create guest session
+POST /auth/guest
+
+Response
+
+guestToken
+
+Used for cart storage.
+
+Send OTP
+POST /auth/send-otp
+
+Body
+
+{
+  "phone": "9876543210"
+}
+Verify OTP
+POST /auth/verify-otp
+
+Body
+
+{
+  "phone": "9876543210",
+  "otp": "123456"
+}
+
+Response
+
+userToken
+
+Guest cart must be merged into user cart.
+
+Logout
+POST /auth/logout
+2. USER APIs
+Get current user
+GET /users/me
+Update profile
+PATCH /users/me
+
+Body
+
+{
+  "name": "User Name"
+}
+3. ADDRESS APIs
+Add address
+POST /addresses
+
+Body
+
+{
+  "label": "Home",
+  "addressLine1": "Sector 104",
+  "city": "Noida",
+  "pincode": "201301",
+  "lat": 28.53,
+  "lng": 77.39
+}
+Get addresses
+GET /addresses
+Update address
+PATCH /addresses/:id
+Delete address
+DELETE /addresses/:id
+4. PRODUCT DISCOVERY APIs
+
+Products already exist.
+
+We only need retrieval endpoints.
+
+Get products
+GET /products
+
+Query filters supported:
+
+category
+size
+color
+priceMin
+priceMax
+search
+
+Example
+
+/products?size=M&color=black
+Product detail
+GET /products/:slug
+
+Response must include:
+
+product
+variants
+attributes
+images
+availableSizes
+availableColors
+Search products
+GET /search?q=crop
+5. CART APIs
+
+Cart must support guest and logged-in users.
+
+Get cart
+GET /cart
+Add item to cart
+POST /cart/items
+
+Body
+
+{
+  "variantId": "variant_id",
+  "quantity": 1
+}
+
+Validation:
+
+Cart items cannot exceed 5
+Update cart item
+PATCH /cart/items/:id
+Remove cart item
+DELETE /cart/items/:id
+Clear cart
+DELETE /cart
+6. CHECKOUT API
+
+Creates order before payment.
+
+Create checkout
+POST /checkout
+
+Body
+
+{
+  "addressId": "address_id"
+}
+
+Validation:
+
+cart items ≤ 5
+
+Response
+
+orderId
+amount
+deliveryETA
+7. PAYMENT APIs (RAZORPAY)
+Create Razorpay order
+POST /payments/razorpay/create
+
+Body
+
+{
+  "orderId": "order123"
+}
+
+Response
+
+razorpayOrderId
+paymentLink
+Verify Razorpay payment
+POST /payments/razorpay/verify
+8. ORDER APIs
+Get user orders
+GET /orders
+Get order details
+GET /orders/:id
+Cancel order
+PATCH /orders/:id/cancel
+
+Allowed only before PACKED status.
+
+9. ORDER TRACKING
+Track order
+GET /orders/:id/tracking
+
+Response
+
+status
+eta
+10. TRY SESSION APIs
+
+This is the core Dripp feature.
+
+Try session starts after delivery.
+
+Start try session
+
+Triggered internally when admin marks order delivered.
+
+POST /try-session/start
+
+Response
+
+tryStartTime
+tryEndTime
+remainingTime
+Get try session
+GET /try-session/:orderId
+
+Response
+
+items
+remainingTime
+maxSelectableItems
+End try session
+POST /try-session/end
+11. RETURNS
+
+User chooses items to keep.
+
+Submit keep decision
+POST /returns
+
+Body
+
+{
+  "orderId": "order123",
+  "keptVariants": [
+    {
+      "variantId": "var1",
+      "quantity": 1
+    }
+  ]
+}
+
+System logic
+
+returnedItems = orderItems - keptItems
+
+Response
+
+keptAmount
+refundAmount
+returnedItems
+Confirm return pickup
+
+Used when driver collects returned items.
+
+POST /returns/confirm
+12. ADMIN OPERATIONS
+
+Driver operations will be handled inside admin panel.
+
+No separate driver module required.
+
+Get all orders
+GET /admin/orders
+Assign driver
+POST /admin/orders/:id/assign-driver
+
+Body
+
+{
+  "driverName": "Ravi",
+  "driverPhone": "9876543210"
+}
+Mark order packed
+PATCH /admin/orders/:id/packed
+Mark out for delivery
+PATCH /admin/orders/:id/out-for-delivery
+Mark delivered
+PATCH /admin/orders/:id/delivered
+
+This should trigger:
+
+TRY_SESSION_START
+Complete try session
+PATCH /admin/orders/:id/try-complete
+Submit kept items
+POST /admin/orders/:id/return-decision
+Mark order completed
+PATCH /admin/orders/:id/complete
+Total APIs Required
+Auth / Session        4
+User                  2
+Address               4
+Product Discovery     3
+Cart                  5
+Checkout              1
+Payments              2
+Orders                3
+Tracking              1
+Try Session           3
+Returns               2
+Admin Operations      8
+
+Total
+
+38 APIs
+Final Important Implementation Notes
+
+Inventory must decrease when order is PLACED.
+
+Returned items must restore stock.
+
+Try session must expire automatically after 60 minutes.
+
+Maximum 5 items per order must be enforced.
+
+Guest cart must merge with user cart on login.

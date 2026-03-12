@@ -1,0 +1,26 @@
+const Colors = {
+  primary: "#0A0A0A",
+  accent: "#FF3B2F",
+  accentSoft: "#FF6B63",
+  background: "#F7F7F7",
+  surface: "#FFFFFF",
+  surfaceSecondary: "#F2F2F2",
+  border: "#E8E8E8",
+  text: "#0A0A0A",
+  textSecondary: "#8E8E93",
+  textTertiary: "#AEAEB2",
+  success: "#30D158",
+  warning: "#FF9500",
+  danger: "#FF3B2F",
+  overlay: "rgba(0,0,0,0.5)",
+  tint: "#0A0A0A",
+  tabIconDefault: "#AEAEB2",
+  tabIconSelected: "#0A0A0A",
+  tag: "#F0F0F0",
+  card: "#FFFFFF",
+  timerGreen: "#30D158",
+  timerYellow: "#FF9500",
+  timerRed: "#FF3B2F",
+};
+
+export default Colors;
